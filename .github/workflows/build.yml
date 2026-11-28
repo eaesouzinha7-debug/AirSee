@@ -1,0 +1,127 @@
+name: Build AirMoviePlusQuality
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Install Theos
+        run: |
+          brew install ldid xz make >/dev/null 2>&1 || true
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "PATH=$HOME/theos/bin:$PATH" >> "$GITHUB_ENV"
+
+      - name: Prepare tweak project
+        run: |
+          mkdir -p "$RUNNER_TEMP/tweak"
+          cat > "$RUNNER_TEMP/tweak/control" << 'CTL'
+          Package: com.airmovieplus.quality
+          Name: AirMoviePlusQuality
+          Version: 1.0.0
+          Architecture: iphoneos-arm
+          Description: Botao de qualidade 1080p / 1440p / 4K.
+          Maintainer: user
+          Author: user
+          Section: Tweaks
+          Depends: mobilesubstrate, firmware (>= 14.0)
+          CTL
+          cat > "$RUNNER_TEMP/tweak/Makefile" << 'MK'
+          TARGET := iphone:clang:latest:14.0
+          ARCHS = arm64 arm64e
+          include $(THEOS)/makefiles/common.mk
+          TWEAK_NAME = AirMoviePlusQuality
+          AirMoviePlusQuality_FILES = Tweak.xm
+          AirMoviePlusQuality_FRAMEWORKS = UIKit AVKit AVFoundation
+          include $(THEOS_MAKE_PATH)/tweak.mk
+          MK
+          cat > "$RUNNER_TEMP/tweak/Tweak.xm" << 'TWK'
+          #import <AVKit/AVKit.h>
+          #import <AVFoundation/AVFoundation.h>
+          #import <UIKit/UIKit.h>
+
+          static NSArray *AMP_QualityOptions(void) {
+              return @[
+                  @{@"label": @"Auto",  @"h": @(0)},
+                  @{@"label": @"1080p", @"h": @(1080)},
+                  @{@"label": @"1440p", @"h": @(1440)},
+                  @{@"label": @"4K",    @"h": @(2160)},
+              ];
+          }
+
+          %hook AVPlayerViewController
+
+          - (void)viewDidAppear:(BOOL)animated {
+              %orig;
+              [self amp_installQualityButton];
+          }
+
+          - (void)amp_installQualityButton {
+              if ([self.view viewWithTag:0xB16B00B5]) return;
+              UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+              btn.tag = 0xB16B00B5;
+              [btn setTitle:@"Qualidade" forState:UIControlStateNormal];
+              [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+              btn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.6];
+              btn.layer.cornerRadius = 8;
+              btn.contentEdgeInsets = UIEdgeInsetsMake(6, 12, 6, 12);
+              btn.translatesAutoresizingMaskIntoConstraints = NO;
+              [btn addTarget:self action:@selector(amp_showQualityMenu:) forControlEvents:UIControlEventTouchUpInside];
+              [self.view addSubview:btn];
+              [NSLayoutConstraint activateConstraints:@[
+                  [btn.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:16],
+                  [btn.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-16],
+              ]];
+          }
+
+          - (void)amp_showQualityMenu:(UIButton *)sender {
+              UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Qualidade" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+              for (NSDictionary *o in AMP_QualityOptions()) {
+                  NSString *lbl = o[@"label"];
+                  NSNumber *h = o[@"h"];
+                  [sheet addAction:[UIAlertAction actionWithTitle:lbl style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                      [self amp_applyHeight:[h intValue]];
+                  }]];
+              }
+              [sheet addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+              sheet.popoverPresentationController.sourceView = sender;
+              sheet.popoverPresentationController.sourceRect = sender.bounds;
+              [self presentViewController:sheet animated:YES completion:nil];
+          }
+
+          - (void)amp_applyHeight:(int)h {
+              AVPlayerItem *item = self.player.currentItem;
+              if (!item) return;
+              if (h == 0) {
+                  item.preferredMaximumResolution = CGSizeZero;
+              } else {
+                  CGFloat w = (CGFloat)h * 16.0 / 9.0;
+                  item.preferredMaximumResolution = CGSizeMake(w, h);
+              }
+          }
+
+          %end
+          TWK
+
+      - name: Build tweak
+        run: |
+          cd "$RUNNER_TEMP/tweak"
+          make clean
+          make
+
+      - name: Package dylib as zip
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          find "$RUNNER_TEMP/tweak/.theos" -name "*.dylib" -exec cp {} "$RUNNER_TEMP/out/" \;
+          ls -la "$RUNNER_TEMP/out/"
+          cd "$RUNNER_TEMP/out"
+          zip -r AirMoviePlusQuality.zip ./*.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirMoviePlusQuality
+          path: ${{ runner.temp }}/out/AirMoviePlusQuality.zip
